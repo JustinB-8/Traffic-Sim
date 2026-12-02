@@ -1,14 +1,9 @@
+
 from drafter import *
 from dataclasses import dataclass
 from PIL import Image as PILImage
 from PIL import ImageDraw
 import math
-
-
-
-hide_debug_information()
-set_website_title("Traffic Simulator")
-set_website_framed(False)
 
 
 # ==========================================
@@ -46,6 +41,7 @@ class State:
     simulation_completed: bool
     total_waiting_time: int
     maximum_waiting: int
+    automatic_mode: bool = True
 
 
 # ==========================================
@@ -92,6 +88,7 @@ def reset_data(state: State):
     state.simulation_step = 0
     state.total_waiting_time = 0
     state.maximum_waiting = 0
+    state.automatic_mode = True
 
 
 def create_vehicles(state: State):
@@ -178,9 +175,15 @@ def draw_roads(draw, intersection_type: str):
                   fill=yellow, width=3)
         draw.line((300, 295, 300, 500),
                   fill=yellow, width=3)
-
         draw.line((300, 310, 345, 310),
                   fill=white, width=4)
+        
+        # Stop sign for the side road only.
+        draw.polygon([(355, 306), (365, 296), (379, 296),
+                      (389, 306), (389, 320), (379, 330),
+                      (365, 330), (355, 320)],
+                     fill="#C62828", outline=white)
+        draw.text((360, 307), "STOP", fill=white)
 
     elif intersection_type == "Roundabout":
         draw.rectangle((255, 0, 345, 500), fill=road)
@@ -212,55 +215,130 @@ def draw_roads(draw, intersection_type: str):
 
 def vehicle_coordinates(vehicle: Vehicle,
                         intersection_type: str):
-    """Calculates where a vehicle should appear in the image.
+    """Calculates the vehicle's coordinates and orientation.
 
-    Uses the vehicle's position, direction, and intersection
-    type to calculate its x and y coordinates.
-    Returns the coordinates and vehicle orientation.
+    Vehicles travel on the right side of the road and
+    move counterclockwise through roundabouts.
     """
 
     position = vehicle.position
 
+#T intersection
+    if intersection_type == "T-Intersection":
+
+        # Main-road vehicles travel straight.
+        if vehicle.direction != "South":
+            if position <= 5:
+                distance = 20 + position * 44
+            elif position <= 9:
+                distance = 240 + (position - 5) * 30
+            else:
+                distance = 360 + (position - 9) * (220 / 3)
+
+            if vehicle.direction == "West":
+                return (distance, 272, "horizontal")
+            else:
+                return (600 - distance, 228, "horizontal")
+
+        # Alternate between right and left turns.
+        turn_right = vehicle.vehicle_id % 2 == 1
+
+        if turn_right:
+            exit_x = 360
+            exit_y = 272
+        else:
+            exit_x = 240
+            exit_y = 228
+
+        # Approach the stop sign.
+        if position <= 5:
+            return (322, 480 - position * 30, "vertical")
+
+        # Turn onto the main road.
+        elif position <= 9:
+            progress = (position - 5) / 4
+
+            x = 322 + (exit_x - 322) * progress ** 2
+            y = exit_y + (330 - exit_y) * (1 - progress) ** 2
+
+            if progress < 0.5:
+                orientation = "vertical"
+            else:
+                orientation = "horizontal"
+
+            return (x, y, orientation)
+
+        # Continue along the main road after turning.
+        else:
+            distance = (position - 9) * (220 / 3)
+
+            if turn_right:
+                x = exit_x + distance
+            else:
+                x = exit_x - distance
+
+            return (x, exit_y, "horizontal")
+
+#roundabout
     if intersection_type == "Roundabout":
-        # Approach the circular roadway.
+
+        # Approach the roundabout on the right side.
         if position < 6:
-            distance = (position + 3) * 17
+            progress = (position + 3) / 9
 
             if vehicle.direction == "North":
-                return (322, 20 + distance, "vertical")
+                return (278, 20 + progress * 148, "vertical")
+
             elif vehicle.direction == "South":
-                return (278, 480 - distance, "vertical")
+                return (322, 480 - progress * 148, "vertical")
+
             elif vehicle.direction == "West":
-                return (20 + distance, 272, "horizontal")
+                return (20 + progress * 198, 272, "horizontal")
+
             else:
-                return (580 - distance, 228, "horizontal")
+                return (580 - progress * 198, 228, "horizontal")
 
-        # Move around the circle.
+        # Determine where the vehicle enters the roundabout.
+        offset = math.asin(22 / 85)
+
         if vehicle.direction == "North":
-            start_angle = -math.pi / 2
-        elif vehicle.direction == "South":
-            start_angle = math.pi / 2
-        elif vehicle.direction == "West":
-            start_angle = math.pi
-        else:
-            start_angle = 0
+            start_angle = -math.pi / 2 - offset
 
-        angle = start_angle + (position - 6) * 0.35
+        elif vehicle.direction == "South":
+            start_angle = math.pi / 2 - offset
+
+        elif vehicle.direction == "West":
+            start_angle = math.pi - offset
+
+        else:
+            start_angle = -offset
+
+        # Decrease the angle to move counterclockwise.
+        angle = start_angle - (position - 6) * 0.35
 
         x = 300 + 85 * math.cos(angle)
         y = 250 + 85 * math.sin(angle)
 
-        return (x, y, "horizontal")
+        # Change orientation as the vehicle turns.
+        if abs(math.sin(angle)) > abs(math.cos(angle)):
+            orientation = "horizontal"
+        else:
+            orientation = "vertical"
+
+        return (x, y, orientation)
 
     # Four-way and T-intersection.
     distance = (position + 3) * 17
 
     if vehicle.direction == "North":
-        return (322, 20 + distance, "vertical")
+        return (278, 20 + distance, "vertical")
+
     elif vehicle.direction == "South":
-        return (278, 480 - distance, "vertical")
+        return (322, 480 - distance, "vertical")
+
     elif vehicle.direction == "West":
         return (20 + distance, 272, "horizontal")
+
     else:
         return (580 - distance, 228, "horizontal")
 
@@ -345,6 +423,72 @@ def draw_intersection(state: State):
 # TRAFFIC MOVEMENT
 # ==========================================
 
+def move_t_intersection(state: State):
+    """Moves main-road traffic first and makes side-road traffic yield.
+
+    A side-road car stops at position 5 for at least one step.
+    It enters only when main-road traffic is clear of the junction
+    and cannot reach it before the turning car clears the shared road.
+    """
+    ordered = sorted(state.vehicles, key=lambda car: car.position,
+                     reverse=True)
+    waiting_this_step = 0
+
+    # Main-road vehicles never stop for the intersection itself.
+    for vehicle in ordered:
+        if vehicle.direction == "South" or vehicle.position >= 12:
+            continue
+        old_position = vehicle.position
+        new_position = min(12, old_position + vehicle.speed)
+        for other in state.vehicles:
+            if (other.direction == vehicle.direction and
+                    old_position < other.position < 12):
+                new_position = min(new_position, other.position - 2)
+        vehicle.position = max(old_position, new_position)
+        vehicle.waiting = vehicle.position == old_position
+        if vehicle.waiting:
+            waiting_this_step += 1
+
+    # Only one side-road vehicle may turn at a time.
+    turn_in_progress = any(car.direction == "South" and
+                           5 < car.position < 12
+                           for car in state.vehicles)
+
+    for vehicle in ordered:
+        if vehicle.direction != "South" or vehicle.position >= 12:
+            continue
+        old_position = vehicle.position
+        new_position = min(12, old_position + vehicle.speed)
+
+        if old_position < 5:
+            # Stop at the stop line and maintain approach spacing.
+            new_position = min(new_position, 5)
+            for other in state.vehicles:
+                if (other.direction == "South" and
+                        old_position < other.position <= 5):
+                    new_position = min(new_position, other.position - 2)
+        elif old_position == 5:
+            # Require one full stopped step before checking for a gap.
+            gap_clear = not turn_in_progress
+            steps_to_exit = math.ceil(7 / vehicle.speed)
+            for other in state.vehicles:
+                if other.direction != "South" and other.position < 12:
+                    if other.position + other.speed * steps_to_exit >= 5:
+                        gap_clear = False
+            if not vehicle.waiting or not gap_clear:
+                new_position = 5
+            else:
+                turn_in_progress = True
+
+        vehicle.position = max(old_position, new_position)
+        vehicle.waiting = vehicle.position == old_position
+        if vehicle.waiting:
+            waiting_this_step += 1
+
+    state.total_waiting_time += waiting_this_step
+    state.maximum_waiting = max(state.maximum_waiting, waiting_this_step)
+
+
 def move_vehicles(state: State):
     """Advances every vehicle by one simulation step.
 
@@ -353,6 +497,10 @@ def move_vehicles(state: State):
     the intersection is occupied to prevent some conflicts.
     Records the total and maximum number of waiting vehicles.
     """
+    if state.intersection_type == "T-Intersection":
+        move_t_intersection(state)
+        return
+
     # Vehicles move toward position 12.
     # Positions 6-8 represent the intersection.
     # One new vehicle may enter the center
@@ -681,11 +829,32 @@ def simulation(state: State) -> Page:
         )
 
     elif state.simulation_running:
-        content.append("Status: RUNNING")
 
-        content.append(
-            Button("Advance Simulation", "advance_simulation")
-        )
+        if state.automatic_mode:
+            content.append("Status: RUNNING")
+
+            content.append(
+                Button("Pause Simulation", "pause_simulation")
+            )
+
+            content.append(
+                Div(
+                    Timer(500, "automatic_advance",
+                          show=False, controls=False),
+                    style_display="none"
+                )
+            )
+            
+        else:
+            content.append("Status: PAUSED")
+
+            content.append(
+                Button("Resume Simulation", "resume_simulation")
+            )
+
+            content.append(
+                Button("Advance Simulation", "advance_simulation")
+            )
 
     else:
         content.append("Status: READY")
@@ -769,6 +938,28 @@ def advance_simulation(state: State) -> Page:
             state.simulation_running = False
             state.simulation_completed = True
 
+    return simulation(state)
+
+
+@route
+def automatic_advance(state: State) -> Page:
+    """Advances one step only when automatic mode is active."""
+    if state.simulation_running and state.automatic_mode:
+        return advance_simulation(state)
+    return simulation(state)
+
+
+@route
+def pause_simulation(state: State) -> Page:
+    """Pauses automatic movement without resetting the simulation."""
+    state.automatic_mode = False
+    return simulation(state)
+
+
+@route
+def resume_simulation(state: State) -> Page:
+    """Resumes automatic movement from the current step."""
+    state.automatic_mode = True
     return simulation(state)
 
 
